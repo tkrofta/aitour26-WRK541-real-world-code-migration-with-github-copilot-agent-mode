@@ -222,6 +222,9 @@ mod tests {
     use actix_web::{test, App};
     use crate::models;
 
+    /// Expected number of countries in the weather data
+    const EXPECTED_COUNTRIES_COUNT: usize = 7;
+
     /// Helper function to create test app with weather data
     fn create_test_app() -> App<
         impl actix_web::dev::ServiceFactory<
@@ -233,7 +236,7 @@ mod tests {
         >,
     > {
         let weather_data = models::load_weather_data().expect("Failed to load test data");
-        
+
         App::new()
             .app_data(web::Data::new(weather_data))
             .configure(configure_routes)
@@ -288,14 +291,14 @@ mod tests {
         let app = test::init_service(create_test_app()).await;
         let req = test::TestRequest::get().uri("/countries").to_request();
         let resp = test::call_service(&app, req).await;
-        
+
         assert_eq!(resp.status(), 200);
-        
+
         let body = test::read_body(resp).await;
         let country_list: Vec<String> = serde_json::from_slice(&body).unwrap();
-        
+
         // Check that we have all expected countries
-        assert_eq!(country_list.len(), 7);
+        assert_eq!(country_list.len(), EXPECTED_COUNTRIES_COUNT);
         assert!(country_list.contains(&"England".to_string()));
         assert!(country_list.contains(&"France".to_string()));
         assert!(country_list.contains(&"Germany".to_string()));
@@ -394,10 +397,10 @@ mod tests {
     async fn test_invalid_country() {
         let app = test::init_service(create_test_app()).await;
         let req = test::TestRequest::get()
-            .uri("/countries/InvalidCountry/City/Month")
+            .uri("/countries/NonExistentCountry/SomeCity/January")
             .to_request();
         let resp = test::call_service(&app, req).await;
-        
+
         // Should return 500 Internal Server Error for invalid data
         assert_eq!(resp.status(), 500);
     }
@@ -406,10 +409,10 @@ mod tests {
     async fn test_invalid_city() {
         let app = test::init_service(create_test_app()).await;
         let req = test::TestRequest::get()
-            .uri("/countries/England/InvalidCity/January")
+            .uri("/countries/England/NonExistentCity/January")
             .to_request();
         let resp = test::call_service(&app, req).await;
-        
+
         assert_eq!(resp.status(), 500);
     }
 
@@ -417,24 +420,24 @@ mod tests {
     async fn test_invalid_month() {
         let app = test::init_service(create_test_app()).await;
         let req = test::TestRequest::get()
-            .uri("/countries/England/London/InvalidMonth")
+            .uri("/countries/England/London/NonExistentMonth")
             .to_request();
         let resp = test::call_service(&app, req).await;
-        
+
         assert_eq!(resp.status(), 500);
     }
 
     #[actix_web::test]
     async fn test_case_sensitivity() {
         let app = test::init_service(create_test_app()).await;
-        
+
         // lowercase should fail
         let req = test::TestRequest::get()
             .uri("/countries/england/london/january")
             .to_request();
         let resp = test::call_service(&app, req).await;
         assert_eq!(resp.status(), 500);
-        
+
         // uppercase should fail
         let req = test::TestRequest::get()
             .uri("/countries/ENGLAND/LONDON/JANUARY")
