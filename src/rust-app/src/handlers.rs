@@ -215,3 +215,231 @@ pub fn configure_routes(cfg: &mut web::ServiceConfig) {
         .service(countries)
         .service(monthly_average);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use actix_web::{test, App};
+    use crate::models;
+
+    /// Helper function to create test app with weather data
+    fn create_test_app() -> App<
+        impl actix_web::dev::ServiceFactory<
+            actix_web::dev::ServiceRequest,
+            Config = (),
+            Response = actix_web::dev::ServiceResponse,
+            Error = actix_web::Error,
+            InitError = (),
+        >,
+    > {
+        let weather_data = models::load_weather_data().expect("Failed to load test data");
+        
+        App::new()
+            .app_data(web::Data::new(weather_data))
+            .configure(configure_routes)
+    }
+
+    #[actix_web::test]
+    async fn test_root_redirect() {
+        let app = test::init_service(create_test_app()).await;
+        let req = test::TestRequest::get().uri("/").to_request();
+        let resp = test::call_service(&app, req).await;
+        
+        // Check status is 302 (Found/Redirect)
+        assert_eq!(resp.status(), 302);
+        
+        // Check Location header points to /docs
+        let location = resp.headers().get("Location").unwrap();
+        assert_eq!(location.to_str().unwrap(), "/docs");
+    }
+
+    #[actix_web::test]
+    async fn test_docs_endpoint() {
+        let app = test::init_service(create_test_app()).await;
+        let req = test::TestRequest::get().uri("/docs").to_request();
+        let resp = test::call_service(&app, req).await;
+        
+        assert!(resp.status().is_success());
+        
+        let body = test::read_body(resp).await;
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        
+        assert_eq!(json["title"], "Weather API");
+        assert_eq!(json["version"], "0.1.0");
+    }
+
+    #[actix_web::test]
+    async fn test_openapi_endpoint() {
+        let app = test::init_service(create_test_app()).await;
+        let req = test::TestRequest::get().uri("/openapi.json").to_request();
+        let resp = test::call_service(&app, req).await;
+        
+        assert!(resp.status().is_success());
+        
+        let body = test::read_body(resp).await;
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        
+        assert_eq!(json["openapi"], "3.0.0");
+        assert!(json["paths"].is_object());
+    }
+
+    #[actix_web::test]
+    async fn test_countries_endpoint() {
+        let app = test::init_service(create_test_app()).await;
+        let req = test::TestRequest::get().uri("/countries").to_request();
+        let resp = test::call_service(&app, req).await;
+        
+        assert_eq!(resp.status(), 200);
+        
+        let body = test::read_body(resp).await;
+        let country_list: Vec<String> = serde_json::from_slice(&body).unwrap();
+        
+        // Check that we have all expected countries
+        assert_eq!(country_list.len(), 7);
+        assert!(country_list.contains(&"England".to_string()));
+        assert!(country_list.contains(&"France".to_string()));
+        assert!(country_list.contains(&"Germany".to_string()));
+        assert!(country_list.contains(&"Italy".to_string()));
+        assert!(country_list.contains(&"Peru".to_string()));
+        assert!(country_list.contains(&"Portugal".to_string()));
+        assert!(country_list.contains(&"Spain".to_string()));
+    }
+
+    #[actix_web::test]
+    async fn test_monthly_average_england_london() {
+        let app = test::init_service(create_test_app()).await;
+        let req = test::TestRequest::get()
+            .uri("/countries/England/London/January")
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        
+        assert_eq!(resp.status(), 200);
+        
+        let body = test::read_body(resp).await;
+        let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        
+        assert_eq!(data["high"], 45);
+        assert_eq!(data["low"], 36);
+    }
+
+    #[actix_web::test]
+    async fn test_monthly_average_different_cities() {
+        let app = test::init_service(create_test_app()).await;
+        
+        // Test France/Paris
+        let req = test::TestRequest::get()
+            .uri("/countries/France/Paris/June")
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status(), 200);
+        
+        let body = test::read_body(resp).await;
+        let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(data["high"].is_number());
+        assert!(data["low"].is_number());
+    }
+
+    #[actix_web::test]
+    async fn test_all_months_available() {
+        let app = test::init_service(create_test_app()).await;
+        let months = [
+            "January", "February", "March", "April", "May", "June",
+            "July", "August", "September", "October", "November", "December"
+        ];
+        
+        for month in months {
+            let uri = format!("/countries/England/London/{}", month);
+            let req = test::TestRequest::get().uri(&uri).to_request();
+            let resp = test::call_service(&app, req).await;
+            
+            assert_eq!(resp.status(), 200, "Month {} should be available", month);
+            
+            let body = test::read_body(resp).await;
+            let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert!(data["high"].is_number());
+            assert!(data["low"].is_number());
+        }
+    }
+
+    #[actix_web::test]
+    async fn test_all_countries_and_cities() {
+        let app = test::init_service(create_test_app()).await;
+        let test_cases = vec![
+            ("England", "London"),
+            ("France", "Paris"),
+            ("Germany", "Berlin"),
+            ("Peru", "Lima"),
+            ("Portugal", "Lisbon"),
+            ("Portugal", "Porto"),
+            ("Italy", "Montepulciano"),
+            ("Spain", "Seville"),
+        ];
+        
+        for (country, city) in test_cases {
+            let uri = format!("/countries/{}/{}/January", country, city);
+            let req = test::TestRequest::get().uri(&uri).to_request();
+            let resp = test::call_service(&app, req).await;
+            
+            assert_eq!(resp.status(), 200, "{}/{} should be accessible", country, city);
+            
+            let body = test::read_body(resp).await;
+            let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert!(data.is_object());
+            assert!(data["high"].is_number());
+            assert!(data["low"].is_number());
+        }
+    }
+
+    #[actix_web::test]
+    async fn test_invalid_country() {
+        let app = test::init_service(create_test_app()).await;
+        let req = test::TestRequest::get()
+            .uri("/countries/InvalidCountry/City/Month")
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        
+        // Should return 500 Internal Server Error for invalid data
+        assert_eq!(resp.status(), 500);
+    }
+
+    #[actix_web::test]
+    async fn test_invalid_city() {
+        let app = test::init_service(create_test_app()).await;
+        let req = test::TestRequest::get()
+            .uri("/countries/England/InvalidCity/January")
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        
+        assert_eq!(resp.status(), 500);
+    }
+
+    #[actix_web::test]
+    async fn test_invalid_month() {
+        let app = test::init_service(create_test_app()).await;
+        let req = test::TestRequest::get()
+            .uri("/countries/England/London/InvalidMonth")
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        
+        assert_eq!(resp.status(), 500);
+    }
+
+    #[actix_web::test]
+    async fn test_case_sensitivity() {
+        let app = test::init_service(create_test_app()).await;
+        
+        // lowercase should fail
+        let req = test::TestRequest::get()
+            .uri("/countries/england/london/january")
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status(), 500);
+        
+        // uppercase should fail
+        let req = test::TestRequest::get()
+            .uri("/countries/ENGLAND/LONDON/JANUARY")
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status(), 500);
+    }
+}
